@@ -57,7 +57,10 @@ jobs:
         run: |
           printf 'ref: %s\ntag: %s\ncommit: %s\n' \
             "$UPSTREAM_REF" "${UPSTREAM_TAG:-none}" "$UPSTREAM_SHA" > .agents/UPSTREAM_VERSION
-          printf 'ref: %s\ncommit: %s\n' "$HUMANLAYER_REF" "$HUMANLAYER_SHA" > .agents/HUMANLAYER_VERSION
+          # an empty input keeps the record, with the ref it was moved by
+          if [ -n "$HUMANLAYER_INPUT" ]; then
+            printf 'ref: %s\ncommit: %s\n' "$HUMANLAYER_REF" "$HUMANLAYER_SHA" > .agents/HUMANLAYER_VERSION
+          fi
 
       - name: Commit and push if the mirror changed
         run: |
