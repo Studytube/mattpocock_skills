@@ -1,9 +1,11 @@
 name: Sync skills from upstream
 run-name: "Sync skills from upstream (ref: ${{ inputs.ref || 'main' }})"
 
-# Manual-only sync of the .agents/skills mirror from mattpocock/skills.
-# Run it from the Actions tab; pass a tag (for example v1.2.3) to sync a
-# pinned release, or leave the input empty to sync the tip of main.
+# Manual-only sync of the .agents/skills mirror from mattpocock/skills, plus
+# show-me from humanlayer/skills. Run it from the Actions tab; pass a tag (for
+# example v1.2.3) to sync a pinned release, or leave the input empty to sync
+# the tip of main. humanlayer/skills stays on its recorded commit unless
+# humanlayer_ref names another one.
 on:
   workflow_dispatch:
     inputs:
@@ -11,6 +13,10 @@ on:
         description: "Upstream tag or branch of mattpocock/skills to sync"
         required: false
         default: main
+      humanlayer_ref:
+        description: "Commit or branch of humanlayer/skills for show-me (empty keeps the recorded commit)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -20,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       UPSTREAM_REF: ${{ inputs.ref || 'main' }}
+      HUMANLAYER_INPUT: ${{ inputs.humanlayer_ref }}
     steps:
       - uses: actions/checkout@v5
 
@@ -33,13 +40,27 @@ jobs:
           git -C "$RUNNER_TEMP/upstream" fetch --tags --depth 1 origin >/dev/null 2>&1 || true
           echo "UPSTREAM_TAG=$(git -C "$RUNNER_TEMP/upstream" tag --points-at HEAD | tail -n 1)" >> "$GITHUB_ENV"
 
+      - name: Fetch humanlayer/skills at the recorded or requested commit
+        run: |
+          humanlayer_ref="${HUMANLAYER_INPUT:-$(sed -n 's/^commit: //p' .agents/HUMANLAYER_VERSION)}"
+          git init -q "$RUNNER_TEMP/humanlayer"
+          git -C "$RUNNER_TEMP/humanlayer" fetch -q --depth 1 \
+            https://github.com/humanlayer/skills.git "$humanlayer_ref"
+          git -C "$RUNNER_TEMP/humanlayer" checkout -q FETCH_HEAD
+          echo "HUMANLAYER_REF=$humanlayer_ref" >> "$GITHUB_ENV"
+          echo "HUMANLAYER_SHA=$(git -C "$RUNNER_TEMP/humanlayer" rev-parse HEAD)" >> "$GITHUB_ENV"
+
       - name: Regenerate the .agents/skills mirror
-        run: ./scripts/sync-agents-skills.sh "$RUNNER_TEMP/upstream"
+        run: ./scripts/sync-agents-skills.sh "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/humanlayer"
 
       - name: Record the synced upstream version
         run: |
           printf 'ref: %s\ntag: %s\ncommit: %s\n' \
             "$UPSTREAM_REF" "${UPSTREAM_TAG:-none}" "$UPSTREAM_SHA" > .agents/UPSTREAM_VERSION
+          # an empty input keeps the record, with the ref it was moved by
+          if [ -n "$HUMANLAYER_INPUT" ]; then
+            printf 'ref: %s\ncommit: %s\n' "$HUMANLAYER_REF" "$HUMANLAYER_SHA" > .agents/HUMANLAYER_VERSION
+          fi
 
       - name: Commit and push if the mirror changed
         run: |
@@ -50,12 +71,14 @@ jobs:
           updated=$(git diff --cached --name-status | grep -c '^M' || true)
           removed=$(git diff --cached --name-status | grep -c '^D' || true)
           source="mattpocock/skills (ref $UPSTREAM_REF, tag ${UPSTREAM_TAG:-none}, commit $UPSTREAM_SHA)"
+          source="$source and humanlayer/skills (commit ${HUMANLAYER_SHA:0:7})"
           {
             echo "## Skills sync"
             echo ""
             echo "- Requested ref: \`$UPSTREAM_REF\`"
             echo "- Resolved tag: \`${UPSTREAM_TAG:-none}\`"
             echo "- Upstream commit: \`$UPSTREAM_SHA\`"
+            echo "- humanlayer/skills commit: \`$HUMANLAYER_SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"
           if git diff --cached --quiet; then
             echo "- Mirror already up to date; nothing committed." >> "$GITHUB_STEP_SUMMARY"
